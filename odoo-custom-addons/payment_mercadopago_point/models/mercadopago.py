@@ -300,6 +300,12 @@ class PaymentMercadopagoPointHistory(models.Model):
     name = fields.Char('Name')
     preference = fields.Char('Preference')
     date = fields.Datetime('Date', default=fields.Datetime.now)
+    # El link es de un UNICO uso: se marca cuando el pago se registra en
+    # Odoo. Si llegara un segundo pago aprobado con la misma referencia,
+    # queda registrado solo en Mercado Pago (se maneja manualmente, NO se
+    # reembolsa automaticamente).
+    used = fields.Boolean('Link usado', default=False, index=True)
+    payment_id_used = fields.Char('Pago que consumió el link')
 
     def get_id(self,so):
         preference = self.env['payment_mercadopago_point.mercadopago.history'].search([('sale_id', '=', so.id)],order='date desc', limit=1)

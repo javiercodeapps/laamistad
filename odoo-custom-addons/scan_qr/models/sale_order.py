@@ -286,9 +286,16 @@ class SaleOrderQR(models.Model):
                     self.date_order = fields.datetime.now()
                 return self._mp_link_generate()
             for moves in self.invoice_ids:
-                pay1=self.pay_multiple(moves,self.type_id.payment_journal_id,self.amount_due)
+                # Sólo se intenta cobrar facturas publicadas con saldo
+                # pendiente: en el resto pay_multiple() no registra nada y
+                # reconciliar_venta() se ahoga con un None.
+                if moves.state != 'posted' or \
+                        moves.payment_state not in ('not_paid', 'partial'):
+                    continue
+                pay1 = self.pay_multiple(moves, self.type_id.payment_journal_id, self.amount_due)
                 _logger.info(pay1)
-                self.reconciliar_venta(moves,[pay1])
+                if pay1:
+                    self.reconciliar_venta(moves, [pay1])
             return True
         tag_id = self.env["crm.tag"].search([('name','=',label)])
         if tag_id:
@@ -796,7 +803,15 @@ class SaleOrderQR(models.Model):
     def pay_multiple(self,moves,journal_efectivo,efectivo):
         for rec in moves:
             pay_journal = journal_efectivo
-            if pay_journal and rec.state == 'posted' and rec.payment_state in ['not_paid', 'partial']:
+            # Sin diario de pago configurado NO se cobra silenciosamente: antes
+            # devolvía None y reconciliar_venta() explotaba con
+            # "'NoneType' object has no attribute 'move_line_ids'".
+            if not pay_journal:
+                raise UserError(_(
+                    "El tipo de pedido '%s' no tiene configurado el diario de "
+                    "pago. Configúrelo o cobre con otro medio.")
+                    % (self.type_id.display_name or '-'))
+            if rec.state == 'posted' and rec.payment_state in ['not_paid', 'partial']:
                 partner_type = 'customer'
                 receiptbook = self.env[ 'account.payment.receiptbook'].search([
                                                 ('partner_type', '=', partner_type),
@@ -851,6 +866,10 @@ class SaleOrderQR(models.Model):
     def reconciliar_venta(self,invoice_ids,payment_ids):
         aml_obj = self.env['account.move.line']
         for payment in payment_ids:
+            # Tolera Nones/grupos vacíos (llamadas donde no había nada que
+            # cobrar) en vez de explotar en move_line_ids.
+            if not payment:
+                continue
             for move_line in payment.move_line_ids:
                 if move_line.account_type == 'asset_receivable':
                     aml_obj += move_line
@@ -1107,9 +1126,35 @@ class SaleOrderQR(models.Model):
             reason['retry'] = False
             _logger.exception('MP link: error al facturar/pagar las órdenes %s'
                               % ', '.join(orders.mapped('name')))
-            orders.message_post(body='Error al facturar/pagar el pago del link de '
-                                     'Mercado Pago: %s' % (e,))
+            try:
+                # El savepoint interno puede haberse destruido (p.ej. un
+                # cr.commit() intermedio en la cadena de confirmación), y
+                # entonces la transacción queda abortada y el message_post
+                # revienta con InFailedSqlTransaction. Se intenta dentro de un
+                # savepoint propio; si no se puede, se revierte TODO el
+                # request para dejar el cursor sano: el pago no quedó
+                # registrado y el llamador (IPN, success, botón) reintenta.
+                with self.env.cr.savepoint():
+                    orders.message_post(body='Error al facturar/pagar el pago del '
+                                             'link de Mercado Pago: %s' % (e,))
+            except Exception:
+                _logger.exception('MP link: no se pudo notificar el error en el '
+                                  'chatter; la transacción quedó abortada, se '
+                                  'revierte el request completo')
+                self.env.cr.rollback()
         if pagadas:
+            # El link es de un ÚNICO uso: queda marcado como consumido con el
+            # pago que lo registró, para poder detectar después cualquier
+            # segundo pago aprobado con la misma referencia.
+            if external_reference:
+                self.env['payment_mercadopago_point.mercadopago.history'].sudo().search([
+                    ('sale_id', 'in', orders.ids),
+                    ('name', '=', external_reference),
+                    ('used', '=', False),
+                ]).write({
+                    'used': True,
+                    'payment_id_used': str(payment_id),
+                })
             # El cobro YA quedó registrado: un error al avisar en el canal o al
             # cambiar el tipo de pedido no debe revertirlo (antes la excepción
             # subía al controlador, que hacía rollback y el pago se perdía).

@@ -107,10 +107,15 @@ class CashBoxSale(models.Model):
                             so=False
                             for line in pay.reconciled_invoice_ids:
                                 for so in line.line_ids.sale_line_ids:
-                                    if so.order_id.tag_ids and any(tag.name == 'CTACTE' for tag in so.order_id.tag_ids):
+                                    # Sólo pedidos CTACTE anteriores a la apertura:
+                                    # los del día ya los cuenta el recorrido de
+                                    # ventas; si entran por acá el descuento queda
+                                    # duplicado entre '4-CTACTE DESCUENTO ...' y
+                                    # '4-Efectivo CTACTE DESCUENTO ...'.
+                                    if so.order_id.tag_ids \
+                                            and any(tag.name == 'CTACTE' for tag in so.order_id.tag_ids) \
+                                            and so.order_id.create_date < self.opening_date:
                                         ctacte=True
-                                    #if so.create_date < self.opening_date:
-                                        #ctacte=True
                             if ctacte:
                                 pay_name = pay.journal_id.name 
                                 if pay_name not in totales:
