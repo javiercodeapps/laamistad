@@ -139,9 +139,9 @@ class CashBoxSale(models.Model):
                                         # las tres claves que se leen al crear
                                         # las líneas del resumen.
                                         if pay_name not in totales:
-                                            totales[pay_name] = 0
-                                            cantidad[pay_name] = 0
-                                            ids[pay_name] = []
+                                            totales['%s DESCUENTO' % pay_name] = 0
+                                            cantidad['%s DESCUENTO' % pay_name] = 0
+                                            ids['%s DESCUENTO' % pay_name] = []
                                         # account.payment no tiene amount_total.
                                         ratio = (pay.amount / so.order_id.amount_total) \
                                             if so.order_id.amount_total else 0.0
