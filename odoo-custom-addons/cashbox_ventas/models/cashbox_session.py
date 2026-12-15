@@ -146,7 +146,7 @@ class CashBoxSale(models.Model):
                                         ratio = (pay.amount / so.order_id.amount_total) \
                                             if so.order_id.amount_total else 0.0
                                         totales[pay_name] += (line.price_total * -1) * ratio
-                                        k = '%s %s' % (pay_name,line.product_id.name)
+                                        k = '%s %s DESCUENTO' % (pay_name,line.product_id.name)
                                         if k not in descuentos:
                                             descuentos[k] = 0
                                             descuentosc[k] = 0
