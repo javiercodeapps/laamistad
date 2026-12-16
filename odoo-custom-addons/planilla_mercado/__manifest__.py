@@ -6,7 +6,7 @@
     "license": "LGPL-3",
     "category": "Sales",
     "version": "15.0.1.0.0",
-    "depends": ["sale","purchase"],
+    "depends": ["sale","purchase","purchase_stock"],
     "data": [
         "security/ir.model.access.csv",
         "views/import_wizard_view.xml",

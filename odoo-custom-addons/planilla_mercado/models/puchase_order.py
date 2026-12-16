@@ -1,6 +1,7 @@
 from odoo import models, fields, api
 from datetime import datetime, timedelta
 from odoo.exceptions import UserError
+from odoo.tools import float_compare
 import openpyxl
 from io import BytesIO
 from base64 import b64decode
@@ -15,6 +16,29 @@ class PurchaseOrder(models.Model):
         for rec in self:
             if rec.partner_id:
                 rec.partner_ref = '%s' % (rec.partner_id.ref)
+
+    def button_confirm(self):
+        orders_to_confirm = self.filtered(lambda o: o.state in ('draft', 'sent'))
+        res = super(PurchaseOrder, self.with_context(skip_qty_received_tracking=True)).button_confirm()
+        for order in orders_to_confirm:
+            order = order.with_company(order.company_id)
+            pickings = order.picking_ids.filtered(
+                lambda p: p.picking_type_code == 'incoming' and p.state not in ('done', 'cancel') and p.move_ids
+            )
+            for picking in pickings:
+                if picking.move_ids.filtered(lambda m: m.product_id.tracking != 'none'):
+                    continue
+                picking.action_set_quantities_to_reservation()
+                for move in picking.move_ids.filtered(lambda m: m.state not in ('done', 'cancel')):
+                    if float_compare(
+                        move.quantity_done,
+                        move.product_uom_qty,
+                        precision_rounding=move.product_uom.rounding,
+                    ) < 0:
+                        move.quantity_done = move.product_uom_qty
+                picking.with_context(skip_qty_received_tracking=True).button_validate()
+            order.order_line.with_context(skip_qty_received_tracking=True).flush_recordset(['qty_received'])
+        return res
 
     @api.model
     def create_order_from_xls(self,file_xls,file_xls_name):
@@ -134,7 +158,6 @@ class PurchaseOrder(models.Model):
                             "product_id": product_obj.id,
                             "name": product_obj.name,
                             "product_qty": cantidad,  # Weight is used directly
-                            "qty_received": cantidad,  # Weight is used directly
                             "product_uom": uom.id,
                             "price_unit": precio,
                         })
@@ -147,10 +170,14 @@ class PurchaseOrder(models.Model):
                 "origin": ref,
                 "order_line": [(0, 0, line) for line in order_lines],
             })
-      # order.button_confirm()
-        # Busco recepcion y las confirmo
-      # for picking in order.picking_ids:
-      #     picking.action_set_quantities_to_reservation()
-      #     picking.button_validate()
       # order.action_create_invoice()
         return order.id
+
+
+class PurchaseOrderLine(models.Model):
+    _inherit = "purchase.order.line"
+
+    def _track_qty_received(self, new_qty):
+        if self.env.context.get('skip_qty_received_tracking'):
+            return
+        return super()._track_qty_received(new_qty)
