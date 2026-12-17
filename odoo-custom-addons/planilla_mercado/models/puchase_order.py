@@ -38,6 +38,8 @@ class PurchaseOrder(models.Model):
                         move.quantity_done = move.product_uom_qty
                 picking.with_context(skip_qty_received_tracking=True).button_validate()
             order.order_line.with_context(skip_qty_received_tracking=True).flush_recordset(['qty_received'])
+            if order.invoice_status == 'to invoice':
+                order.action_create_invoice()
         return res
 
     @api.model
