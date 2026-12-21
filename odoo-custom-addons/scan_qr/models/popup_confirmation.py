@@ -87,6 +87,30 @@ class CustomPopupConfirmation(models.TransientModel):
         )
         return action
 
+    def show_warning(self, records, message, callback_name=None):
+        """Aviso no bloqueante: muestra un mensaje y permite continuar
+        ejecutando el callback indicado."""
+        context = dict(self.env.context)
+        context.update(record_ids=records.ids)
+
+        popup = self.create(dict(
+            message     = message,
+            callback    = callback_name,
+            source_model= records._name,)
+        )
+
+        action =  dict(
+            name        = 'Aviso',
+            target      = 'new',
+            res_id      = popup.id,
+            view_mode   = 'form',
+            view_id     = self.env.ref('scan_qr.custom_popup_warning').id,
+            res_model   = self._name,
+            type        = 'ir.actions.act_window',
+            context     = context,
+        )
+        return action
+
     def confirm(self):
         context = self.env.context
         record_ids = context.get('record_ids') or []

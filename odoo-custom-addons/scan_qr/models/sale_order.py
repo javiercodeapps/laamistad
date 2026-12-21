@@ -1,5 +1,5 @@
 from odoo import models, fields, api, _, SUPERUSER_ID
-from odoo.tools import float_compare
+from odoo.tools import float_compare, formatLang, html_escape
 from datetime import datetime, timedelta
 from odoo.exceptions import UserError, ValidationError
 import time
@@ -189,6 +189,109 @@ class SaleOrderQR(models.Model):
 
         return order_lines
 
+    def _is_ctacte_order(self):
+        """Indica si el pedido es de cuenta corriente (por tipo o por tag)."""
+        self.ensure_one()
+        if 'CTACTE' in (self.type_id.name or '').upper():
+            return True
+        return any((tag.name or '').upper() == 'CTACTE' for tag in self.tag_ids)
+
+    def _has_pending_payment(self):
+        """Indica si el pedido tiene saldo pendiente de pago.
+
+        Se consideran pedidos confirmados o enviados. Un pedido enviado a
+        CTACTE (todavía sin factura) ya es deuda; si hay facturas, se revisa
+        el saldo residual de las mismas.
+        """
+        self.ensure_one()
+        if self.state not in ('sent', 'sale'):
+            return False
+        if (self.amount_due or 0.0) <= 0.009:
+            return False
+        if self._is_ctacte_order():
+            return True
+        return any(
+            invoice.state != 'cancel'
+            and invoice.move_type == 'out_invoice'
+            and (invoice.amount_residual or 0.0) > 0.009
+            for invoice in self.invoice_ids
+        )
+
+    def _get_pending_payment_orders(self):
+        """Pedidos del cliente con saldo pendiente de pago, sin el actual."""
+        self.ensure_one()
+        if not self.partner_id:
+            return self.env['sale.order']
+        domain = [
+            ('partner_id', '=', self.partner_id.id),
+            ('company_id', '=', self.company_id.id or self.env.company.id),
+            ('state', 'in', ('sent', 'sale')),
+        ]
+        current = self._origin
+        if current and isinstance(current.id, int):
+            domain.append(('id', '!=', current.id))
+        orders = self.env['sale.order'].sudo().search(domain)
+        return orders.filtered(lambda order: order._has_pending_payment())
+
+    def _pending_payment_message(self, orders, html=False):
+        """Mensaje de aviso con el detalle de pedidos pendientes de pago."""
+        lines = []
+        total = 0.0
+        for order in orders:
+            amount = order.amount_due or 0.0
+            total += amount
+            lines.append('- %s: %s' % (
+                order.name,
+                formatLang(self.env, amount, currency_obj=order.currency_id)))
+        total_str = formatLang(
+            self.env, total,
+            currency_obj=self.currency_id or self.env.company.currency_id)
+        partner = self.partner_id.display_name
+        if html:
+            items = ''.join(
+                '<li>%s</li>' % html_escape(line[2:]) for line in lines)
+            return str(
+                '<p>El cliente <strong>%s</strong> tiene %s pedido(s) '
+                'pendiente(s) de pago:</p><ul>%s</ul>'
+                '<p><strong>Total pendiente:</strong> %s</p>'
+                % (html_escape(partner), len(orders), items,
+                   html_escape(total_str)))
+        return _(
+            'El cliente %s tiene %s pedido(s) pendiente(s) de pago:\n%s\n\n'
+            'Total pendiente: %s'
+        ) % (partner, len(orders), '\n'.join(lines), total_str)
+
+    @api.onchange('partner_id')
+    def _onchange_partner_id_pending_payment_warning(self):
+        if not self.partner_id:
+            return
+        pending_orders = self._get_pending_payment_orders()
+        if pending_orders:
+            return {
+                'warning': {
+                    'title': _('Pedidos pendientes de pago'),
+                    'message': self._pending_payment_message(pending_orders),
+                }
+            }
+
+    def _action_confirm_ctacte_confirmado(self):
+        """Callback del aviso: continúa con la confirmación por CTACTE."""
+        self.ensure_one()
+        result = self.with_context(
+            payment_type='CTACTE',
+            ctacte_pendientes_confirmado=True,
+        ).action_confirm_type()
+        if result:
+            return result
+        return {
+            'type': 'ir.actions.act_window',
+            'res_model': 'sale.order',
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [[False, 'form']],
+            'target': 'current',
+        }
+
 ########################
 # Creamos una accion unica y le pasamos por context y tipo de pago, tiene que existir en los sale_order_type
     def action_confirm_type(self,efectivo=None):
@@ -230,6 +333,19 @@ class SaleOrderQR(models.Model):
             popup = self.env['scan_qr.popup.confirmation']
             action = popup.show_efectivo(self, 'Ingreso el monto en efectivo y seleccione el otro metodo de pago <h3>Total: %s</h3>' % self.amount_total, 'action_confirm_type')
             return action
+
+        # Aviso no bloqueante al confirmar por Cuenta Corriente: si el cliente
+        # tiene pedidos pendientes de pago se muestra un popup y el usuario
+        # puede continuar con la confirmación.
+        if payment_type == 'CTACTE' and not self.env.context.get(
+                'ctacte_pendientes_confirmado'):
+            pending_orders = self._get_pending_payment_orders()
+            if pending_orders:
+                popup = self.env['scan_qr.popup.confirmation']
+                return popup.show_warning(
+                    self,
+                    self._pending_payment_message(pending_orders, html=True),
+                    '_action_confirm_ctacte_confirmado')
 
         # Si hay un QR pendiente y se va a finalizar con OTRO medio de pago, lo
         # cancelamos: un IPN tardío no debe confirmar/facturar dos veces.
