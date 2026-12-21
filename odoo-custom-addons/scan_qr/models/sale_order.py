@@ -240,8 +240,10 @@ class SaleOrderQR(models.Model):
         for order in orders:
             amount = order.amount_due or 0.0
             total += amount
-            lines.append('- %s: %s' % (
-                order.name,
+            order_date = fields.Datetime.context_timestamp(
+                self, order.date_order).strftime('%d/%m/%Y') if order.date_order else '-'
+            lines.append('- %s (%s): %s' % (
+                order.name, order_date,
                 formatLang(self.env, amount, currency_obj=order.currency_id)))
         total_str = formatLang(
             self.env, total,

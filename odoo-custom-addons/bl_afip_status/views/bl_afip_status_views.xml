@@ -30,11 +30,6 @@
                     <field name="state" widget="statusbar" statusbar_visible="unknown,error,down,ok"/>
                 </header>
                 <sheet>
-                    <div class="oe_button_box" name="button_box">
-                        <button class="oe_stat_button" type="object" name="action_view_incidents" icon="fa-exclamation-triangle">
-                            <field name="incident_count" widget="statinfo" string="Incidentes"/>
-                        </button>
-                    </div>
                     <group>
                         <group>
                             <field name="name" readonly="1"/>
@@ -68,101 +63,12 @@
         </field>
     </record>
 
-    <record id="view_bl_afip_incident_tree" model="ir.ui.view">
-        <field name="name">bl.afip.incident.tree</field>
-        <field name="model">bl.afip.incident</field>
-        <field name="arch" type="xml">
-            <tree create="false" edit="false">
-                <field name="create_date"/>
-                <field name="company_id"/>
-                <field name="afip_ws"/>
-                <field name="env_type"/>
-                <field name="operation"/>
-                <field name="error_type"/>
-                <field name="http_status"/>
-                <field name="degraded"/>
-                <field name="test_mode"/>
-                <field name="resolved"/>
-                <field name="resolved_at"/>
-                <field name="downtime_display"/>
-            </tree>
-        </field>
-    </record>
-
-    <record id="view_bl_afip_incident_search" model="ir.ui.view">
-        <field name="name">bl.afip.incident.search</field>
-        <field name="model">bl.afip.incident</field>
-        <field name="arch" type="xml">
-            <search>
-                <field name="company_id"/>
-                <field name="afip_ws"/>
-                <field name="error_type"/>
-                <filter name="filter_without_test_mode"
-                        string="Sin simulaciones"
-                        domain="[('test_mode', '=', False)]"/>
-                <filter name="filter_only_test_mode"
-                        string="Solo simulaciones"
-                        domain="[('test_mode', '=', True)]"/>
-            </search>
-        </field>
-    </record>
-
-    <record id="view_bl_afip_incident_form" model="ir.ui.view">
-        <field name="name">bl.afip.incident.form</field>
-        <field name="model">bl.afip.incident</field>
-        <field name="arch" type="xml">
-            <form create="false" edit="false">
-                <sheet>
-                    <group>
-                        <group>
-                            <field name="create_date"/>
-                            <field name="status_id"/>
-                            <field name="company_id"/>
-                            <field name="afip_ws"/>
-                            <field name="env_type"/>
-                            <field name="operation"/>
-                            <field name="endpoint"/>
-                            <field name="http_status"/>
-                        </group>
-                        <group>
-                            <field name="error_type"/>
-                            <field name="error_summary"/>
-                            <field name="degraded"/>
-                            <field name="test_mode"/>
-                            <field name="resolved"/>
-                            <field name="resolved_at"/>
-                            <field name="downtime_seconds"/>
-                            <field name="downtime_display"/>
-                            <field name="journal_id"/>
-                            <field name="move_id"/>
-                            <field name="document_type_id"/>
-                        </group>
-                    </group>
-                    <group>
-                        <field name="user_message"/>
-                        <field name="response_excerpt" widget="text"/>
-                    </group>
-                </sheet>
-            </form>
-        </field>
-    </record>
-
     <record id="action_bl_afip_status" model="ir.actions.act_window">
         <field name="name">ARCA - Estado del servicio</field>
         <field name="res_model">bl.afip.status</field>
         <field name="view_mode">tree,form</field>
         <field name="help" type="html">
             <p>Monitoreo del estado de los servicios ARCA utilizados para facturacion electronica.</p>
-        </field>
-    </record>
-
-    <record id="action_bl_afip_incident" model="ir.actions.act_window">
-        <field name="name">ARCA - Incidentes</field>
-        <field name="res_model">bl.afip.incident</field>
-        <field name="view_mode">tree,form</field>
-        <field name="search_view_id" ref="view_bl_afip_incident_search"/>
-        <field name="help" type="html">
-            <p>Historial de incidentes de conectividad y disponibilidad con ARCA.</p>
         </field>
     </record>
 
@@ -177,12 +83,5 @@
               parent="menu_bl_afip_status_root"
               action="action_bl_afip_status"
               sequence="10"
-              groups="base.group_user"/>
-
-    <menuitem id="menu_bl_afip_incident"
-              name="Incidentes"
-              parent="menu_bl_afip_status_root"
-              action="action_bl_afip_incident"
-              sequence="20"
               groups="base.group_user"/>
 </odoo>

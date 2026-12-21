@@ -35,18 +35,44 @@ class CajaPagos(models.Model):
     company_id = fields.Many2one('res.company', 'Company' , default=lambda self: self.env.company)
 
 
+    def _check_clave(self, clave):
+        """Valida la clave de autorización de caja."""
+        if clave != self.env['ir.config_parameter'].sudo().get_param('autorizacioncaja'):
+            raise UserError('La clave ingresada es incorrecta')
+
     def autorizo(self,clave=None):
         _logger.info('CLAVE %s' % clave)
 
-        if clave == self.env['ir.config_parameter'].sudo().get_param('autorizacioncaja'):
-            self.is_admin = True
-        else:
-            raise UserError('La clave ingresada es incorrecta')
+        self._check_clave(clave)
+        self.is_admin = True
+
+    def _reload_form_action(self):
+        """Recarga el formulario para mostrar el estado real del pago."""
+        return {
+            'type': 'ir.actions.act_window',
+            'res_model': self._name,
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [[False, 'form']],
+            'target': 'current',
+        }
 
     def modifico(self):
-        if self.is_admin == True:
-            self.is_admin = False
-            return True
+        self.ensure_one()
+        popup = self.env['scan_qr.popup.confirmation']
+        action = popup.show_aut(
+            self, 'Ingrese la clave de autorizacion', '_modifico_autorizado')
+        return action
+
+    def _modifico_autorizado(self, clave=None):
+        """Recién con la clave válida se modifica el pago.
+
+        Antes la modificación se hacía antes de abrir el wizard: si el usuario
+        lo cerraba sin cargar la clave, el pago ya había quedado en borrador y
+        cancelado.
+        """
+        self.ensure_one()
+        self._check_clave(clave)
         self.state = 'draft'
         if self.tipo.tipo_pago == 'Pago':
             self.payment_group.action_draft()
@@ -68,18 +94,21 @@ class CajaPagos(models.Model):
                 if paired_payment_id:
                     paired_payment_id.action_draft()
                     paired_payment_id.action_cancel()
-        popup = self.env['scan_qr.popup.confirmation']
-        action = popup.show_aut(self, 'Ingrese la clave de autorizacion', 'autorizo')
-        return action
+        return self._reload_form_action()
 
     def cancelar(self):
-        if self.is_admin == True:
-            self.is_admin = False
-            return True
-        self.state = 'cancel'
+        self.ensure_one()
         popup = self.env['scan_qr.popup.confirmation']
-        action = popup.show_aut(self, 'Ingrese la clave de autorizacion', 'autorizo')
+        action = popup.show_aut(
+            self, 'Ingrese la clave de autorizacion', '_cancelar_autorizado')
         return action
+
+    def _cancelar_autorizado(self, clave=None):
+        """Recién con la clave válida se cancela el pago."""
+        self.ensure_one()
+        self._check_clave(clave)
+        self.state = 'cancel'
+        return self._reload_form_action()
 
     def imprimir(self):
         """Imprime el ticket/recibo del pago generado."""

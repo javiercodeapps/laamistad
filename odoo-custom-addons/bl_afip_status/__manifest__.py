@@ -1,8 +1,8 @@
 {
     "name": "BlackLabs - Estado de servicio ARCA",
-    "summary": "Monitoreo de ARCA con degradacion controlada para facturacion electronica",
-    "description": "Indicador de estado de servicio de ARCA para facturacion electronica. Requiere l10n_ar_afipws_fe (adhoc) y se instala con stop/upgrade/start para asegurar que los assets y la carga de Python queden consistentes.",
-    "version": "16.0.1.1.0",
+    "summary": "Monitoreo de estado de ARCA para facturacion electronica",
+    "description": "Indicador de estado de servicio de ARCA para facturacion electronica. Solo monitorea el estado; no bloquea ni interviene en la emision de comprobantes y no guarda incidentes. Requiere l10n_ar_afipws_fe (adhoc) y se instala con stop/upgrade/start para asegurar que los assets y la carga de Python queden consistentes.",
+    "version": "16.0.1.2.0",
     "author": "Ernesto Bernis - BlackLabs",
     "website": "https://github.com/Blacks-Lab",
     "license": "LGPL-3",

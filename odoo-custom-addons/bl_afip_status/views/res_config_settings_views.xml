@@ -29,30 +29,6 @@
                             </div>
                         </div>
 
-                        <div class="col-12 col-lg-6 o_setting_box" id="bl_afip_precheck_on_invoice">
-                            <div class="o_setting_left_pane">
-                                <field name="bl_afip_precheck_on_invoice"/>
-                            </div>
-                            <div class="o_setting_right_pane">
-                                <label for="bl_afip_precheck_on_invoice"/>
-                                <div class="text-muted">
-                                    Verifica el servicio ARCA antes de pedir el CAE.
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="col-12 col-lg-6 o_setting_box" id="bl_afip_block_invoice_when_down">
-                            <div class="o_setting_left_pane">
-                                <field name="bl_afip_block_invoice_when_down"/>
-                            </div>
-                            <div class="o_setting_right_pane">
-                                <label for="bl_afip_block_invoice_when_down"/>
-                                <div class="text-muted">
-                                    Bloquea la emision cuando ARCA este caido.
-                                </div>
-                            </div>
-                        </div>
-
                         <div class="col-12 col-lg-6 o_setting_box" id="bl_afip_probe_ttl_seconds">
                             <div class="o_setting_left_pane"/>
                             <div class="o_setting_right_pane">

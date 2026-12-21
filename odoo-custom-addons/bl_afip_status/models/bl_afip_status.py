@@ -3,7 +3,6 @@ import os
 import ssl
 import subprocess
 import time
-from collections import defaultdict
 from datetime import timedelta
 
 import odoo
@@ -89,8 +88,6 @@ class BlAfipStatus(models.Model):
     db_server_status = fields.Char(readonly=True)
     auth_server_status = fields.Char(readonly=True)
     response_time = fields.Float(string="Tiempo de respuesta (s)", digits=(10, 3), readonly=True)
-    incident_ids = fields.One2many("bl.afip.incident", "status_id")
-    incident_count = fields.Integer(compute="_compute_incident_count")
 
     _sql_constraints = [
         (
@@ -107,15 +104,6 @@ class BlAfipStatus(models.Model):
             ws = rec.afip_ws or "-"
             env = "PROD" if rec.env_type == "production" else "HOMO"
             rec.name = f"{company} - {ws} ({env})"
-
-    @api.depends("incident_ids")
-    def _compute_incident_count(self):
-        grouped = self.env["bl.afip.incident"].read_group(
-            [("status_id", "in", self.ids)], ["status_id"], ["status_id"]
-        )
-        mapped = {item["status_id"][0]: item["status_id_count"] for item in grouped}
-        for rec in self:
-            rec.incident_count = mapped.get(rec.id, 0)
 
     @api.model
     def _get_param(self, key, default):
@@ -371,14 +359,6 @@ class BlAfipStatus(models.Model):
         previous_state = self.state
         new_state = "down" if info.get("error_type") in SERVICE_DOWN_TYPES else "error"
 
-        response_excerpt = info.get("excerpt") or info.get("response_excerpt") or ""
-        http_status = info.get("http_status")
-
-        if previous_state != "down" and new_state == "down" and not response_excerpt:
-            evidence = self._probe_http(persist=False)
-            response_excerpt = evidence.get("response_excerpt") or evidence.get("excerpt") or response_excerpt
-            http_status = evidence.get("http_status") or http_status
-
         values = {
             "state": new_state,
             "endpoint": self.endpoint or info.get("endpoint") or self.endpoint,
@@ -397,28 +377,6 @@ class BlAfipStatus(models.Model):
             values["down_since"] = False
 
         self.write(values)
-
-        self.env["bl.afip.incident"].create(
-            {
-                "status_id": self.id,
-                "company_id": self.company_id.id,
-                "afip_ws": self.afip_ws,
-                "env_type": self.env_type,
-                "operation": operation or "",
-                "endpoint": self.endpoint,
-                "http_status": http_status,
-                "error_type": info.get("error_type", UNKNOWN),
-                "user_message": info.get("message") or "",
-                "error_summary": info.get("summary") or "",
-                "response_excerpt": response_excerpt,
-                "journal_id": journal_id or False,
-                "move_id": move_id or False,
-                "document_type_id": document_type_id or False,
-                "degraded": degraded,
-                "test_mode": bool(info.get("test_mode")),
-                "resolved": False,
-            }
-        )
 
         if new_state == "down":
             self._set_cron_active(True)
@@ -455,20 +413,9 @@ class BlAfipStatus(models.Model):
             )
         self.write(values)
 
-        open_incidents = self.env["bl.afip.incident"].search(
-            [("status_id", "=", self.id), ("resolved", "=", False)]
-        )
         downtime_seconds = 0
         if down_since:
             downtime_seconds = max(int((now - down_since).total_seconds()), 0)
-        for incident in open_incidents:
-            incident.write(
-                {
-                    "resolved": True,
-                    "resolved_at": now,
-                    "downtime_seconds": downtime_seconds,
-                }
-            )
 
         if previous_state in ("down", "error"):
             self._notify_bus(event="recovered", downtime=downtime_seconds)
@@ -590,7 +537,7 @@ class BlAfipStatus(models.Model):
                 status = self._get_status(company_id, afip_ws, env_type=env_type)
                 status._apply_failure(info, **values)
         except Exception:
-            _logger.exception("No se pudo registrar incidente ARCA sin afectar el flujo")
+            _logger.exception("No se pudo registrar estado ARCA sin afectar el flujo")
 
         return info
 
@@ -658,34 +605,6 @@ class BlAfipStatus(models.Model):
             except Exception:
                 _logger.exception("Error de sondeo stale ARCA")
         return statuses
-
-    @api.model
-    def _precheck_before_invoicing(self, moves):
-        if not self._get_param("precheck_on_invoice", True):
-            return self.browse()
-
-        grouped = defaultdict(lambda: self.env["account.move"])
-        for move in moves:
-            if (
-                move.company_id.country_id.code == "AR"
-                and move.is_invoice()
-                and move.move_type in ("out_invoice", "out_refund")
-                and move.journal_id.afip_ws
-            ):
-                grouped[(move.company_id.id, move.journal_id.afip_ws)] |= move
-
-        results = self.browse()
-        ttl = self._probe_ttl()
-        now = fields.Datetime.now()
-        for (company_id, afip_ws), grouped_moves in grouped.items():
-            status = self._get_status(company_id, afip_ws)
-            stale = not status.last_check or (now - status.last_check) >= timedelta(seconds=ttl)
-            if stale:
-                status._probe_http(persist=True)
-                status = self._get_status(company_id, afip_ws)
-            if status.state in ("down", "error"):
-                results |= status
-        return results
 
     @api.model
     def _set_cron_active(self, active):
@@ -958,9 +877,3 @@ class BlAfipStatus(models.Model):
         self.ensure_one()
         self._probe_dummy()
         return {"type": "ir.actions.client", "tag": "reload"}
-
-    def action_view_incidents(self):
-        self.ensure_one()
-        action = self.env.ref("bl_afip_status.action_bl_afip_incident").read()[0]
-        action["domain"] = [("status_id", "=", self.id)]
-        return action
