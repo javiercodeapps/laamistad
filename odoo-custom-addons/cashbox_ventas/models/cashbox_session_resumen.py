@@ -3,6 +3,7 @@ from datetime import datetime, time
 from odoo.exceptions import UserError
 from odoo.osv import expression
 import logging
+import pytz
 import matplotlib.pyplot as plt
 
 _logger = logging.getLogger(__name__)
@@ -39,6 +40,10 @@ class CashBoxResumen(models.Model):
     # Tope del log que se guarda en el resumen (evita strings gigantes en memoria)
     MAX_LOGS = 200000
     MAX_LOG_LINES = 20000
+
+    # Los datetime de Odoo se guardan en UTC y el resumen imputa por fecha de
+    # Argentina (UTC-3, sin horario de verano).
+    RESUMEN_TZ = 'America/Argentina/Buenos_Aires'
 
     def _compute_mpld3_chart(self):
         for rec in self:
@@ -91,6 +96,17 @@ class CashBoxResumen(models.Model):
             if o in '%s' % name:
                 type_orden = codigo
         return type_orden
+
+    def _cashbox_local_to_utc(self, value):
+        """Convierte un datetime local (hora de Argentina) al UTC de Odoo."""
+        tz = pytz.timezone(self.RESUMEN_TZ)
+        if value.tzinfo is None:
+            value = tz.localize(value)
+        return value.astimezone(pytz.utc).replace(tzinfo=None)
+
+    def _cashbox_utc_to_local(self, value):
+        """Convierte un datetime UTC de Odoo a la hora de Argentina."""
+        return pytz.utc.localize(value).astimezone(pytz.timezone(self.RESUMEN_TZ))
 
     def _cashbox_create_lines(self, vals):
         """Crea de una sola vez las líneas del resumen."""
@@ -345,7 +361,6 @@ class CashBoxResumen(models.Model):
         # ------------------------------------------------------------------
         totales = {}
         cantidad = {}
-        descuentos = {}
         order_domain = [
             ('company_id','=',self.company_id.id),
             ('state','!=','cancel'),
@@ -363,7 +378,9 @@ class CashBoxResumen(models.Model):
             totales[tipo] = g['amount_total'] or 0.0
             cantidad[tipo] = g['__count']
         # Descuentos: sólo las líneas de productos de descuento (con el mismo
-        # dominio de pedidos, sin traer las líneas de todos los pedidos)
+        # dominio de pedidos, sin traer las líneas de todos los pedidos).
+        # Este ajuste mantiene el total de VENTAS por la fecha del pedido: la
+        # venta no cambia de mes aunque el descuento se otorgue después.
         disc_domain = [
             ('order_id.company_id','=',self.company_id.id),
             ('order_id.state','!=','cancel'),
@@ -386,13 +403,46 @@ class CashBoxResumen(models.Model):
                 product_name = line['product_id'][1] if line['product_id'] else ''
                 # Busco descuentos en la orden
                 totales[tipo] = totales.get(tipo, 0.0) - line['price_total']
-                k = '%s %s' % (tipo, product_name[:9])
-                descuentos[k] = descuentos.get(k, 0.0) - line['price_total']
                 if len(logs) < self.MAX_LOG_LINES:
                     logs.append('DESCUENTO %s %s %s' % (tipo, product_name[:9], line['price_total']))
         for t in totales:
             logs.append('VENTAS %s %s %s' % (t, cantidad.get(t, 0), totales[t]))
         self._cashbox_create_group(totales, 'VENTAS', orden, cantidad)
+
+        # ------------------------------------------------------------------
+        # Gasto por descuentos (por fecha de la línea de descuento)
+        # ------------------------------------------------------------------
+        # El descuento se percibe cuando se crea la línea de descuento del
+        # pedido (al cobrar la cuenta corriente puede ser otro mes), así que
+        # el gasto se imputa por sale.order.line.create_date y no por la
+        # fecha del pedido. Se usa create_date y no write_date porque al
+        # cobrar se modifican todas las líneas del pedido.
+        # create_date está en UTC: el período se pasa de hora de Argentina a
+        # UTC para no correr líneas de un día o de un mes a otro.
+        disc_gasto_domain = [
+            ('order_id.company_id','=',self.company_id.id),
+            ('order_id.state','!=','cancel'),
+            ('order_id.invoice_status','!=','to invoice'),
+            ('product_id.name','like','DESCUENTO'),
+            ('create_date','>=',self._cashbox_local_to_utc(
+                datetime.combine(self.opening_date, time.min))),
+        ]
+        if self.closing_date:
+            disc_gasto_domain.append(('create_date','<=',self._cashbox_local_to_utc(
+                datetime.combine(self.closing_date, time.max))))
+        self._log_domain(domain_log, 'Gasto por descuentos (search_read)',
+                         'sale.order.line', disc_gasto_domain)
+        descuento_gasto = 0.0
+        for line in self.env['sale.order.line'].search_read(
+                disc_gasto_domain, ['order_id','product_id','price_total','create_date']):
+            descuento_gasto -= line['price_total']
+            if len(logs) < self.MAX_LOG_LINES:
+                logs.append('DESCUENTO GASTO %s %s %s %s' % (
+                    line['order_id'][1] if line['order_id'] else '',
+                    line['product_id'][1] if line['product_id'] else '',
+                    line['price_total'],
+                    fields.Datetime.to_string(
+                        self._cashbox_utc_to_local(line['create_date']))))
 
         # ------------------------------------------------------------------
         # Gastos desde los asientos contables (ventas)
@@ -407,9 +457,7 @@ class CashBoxResumen(models.Model):
             compras_mode='exclude', price_unit_mode='conditional', special_9900000=True,
             domain_log=domain_log, label='Apuntes contables (gastos ventas)')
         logs.extend(glog)
-        gastosr['GASTOS GENERALES-01_DESCUENTOS'] = 0
-        for k in descuentos:
-            gastosr['GASTOS GENERALES-01_DESCUENTOS'] += descuentos[k]
+        gastosr['GASTOS GENERALES-01_DESCUENTOS'] = descuento_gasto
         self._cashbox_create_gastos(gastosr)
 
         # ------------------------------------------------------------------
