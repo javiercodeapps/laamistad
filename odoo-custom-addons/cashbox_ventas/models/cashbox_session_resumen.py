@@ -377,16 +377,20 @@ class CashBoxResumen(models.Model):
             tipo = g['type_id'][1] if g['type_id'] else False
             totales[tipo] = g['amount_total'] or 0.0
             cantidad[tipo] = g['__count']
-        # Descuentos: sólo las líneas de productos de descuento (con el mismo
-        # dominio de pedidos, sin traer las líneas de todos los pedidos).
+        # Descuentos/redondeos: sólo las líneas de productos de descuento o
+        # redondeo (con el mismo dominio de pedidos, sin traer las líneas de
+        # todos los pedidos).
         # Este ajuste mantiene el total de VENTAS por la fecha del pedido: la
-        # venta no cambia de mes aunque el descuento se otorgue después.
+        # venta no cambia de mes aunque el descuento o el redondeo se otorguen
+        # después.
         disc_domain = [
             ('order_id.company_id','=',self.company_id.id),
             ('order_id.state','!=','cancel'),
             ('order_id.invoice_status','!=','to invoice'),
             ('order_id.create_date','>=',self.opening_date),
+            '|',
             ('product_id.name','like','DESCUENTO'),
+            ('product_id.name','like','REDONDEO'),
         ]
         if self.closing_date:
             disc_domain.append(('order_id.create_date','<=',datetime.combine(self.closing_date, time.max)))
@@ -410,9 +414,9 @@ class CashBoxResumen(models.Model):
         self._cashbox_create_group(totales, 'VENTAS', orden, cantidad)
 
         # ------------------------------------------------------------------
-        # Gasto por descuentos (por fecha de la línea de descuento)
+        # Gasto por descuentos y redondeos (por fecha de la línea)
         # ------------------------------------------------------------------
-        # El descuento se percibe cuando se crea la línea de descuento del
+        # El descuento/redondeo se percibe cuando se crea su línea en el
         # pedido (al cobrar la cuenta corriente puede ser otro mes), así que
         # el gasto se imputa por sale.order.line.create_date y no por la
         # fecha del pedido. Se usa create_date y no write_date porque al
@@ -423,21 +427,23 @@ class CashBoxResumen(models.Model):
             ('order_id.company_id','=',self.company_id.id),
             ('order_id.state','!=','cancel'),
             ('order_id.invoice_status','!=','to invoice'),
+            '|',
             ('product_id.name','like','DESCUENTO'),
+            ('product_id.name','like','REDONDEO'),
             ('create_date','>=',self._cashbox_local_to_utc(
                 datetime.combine(self.opening_date, time.min))),
         ]
         if self.closing_date:
             disc_gasto_domain.append(('create_date','<=',self._cashbox_local_to_utc(
                 datetime.combine(self.closing_date, time.max))))
-        self._log_domain(domain_log, 'Gasto por descuentos (search_read)',
+        self._log_domain(domain_log, 'Gasto por descuentos y redondeos (search_read)',
                          'sale.order.line', disc_gasto_domain)
         descuento_gasto = 0.0
         for line in self.env['sale.order.line'].search_read(
                 disc_gasto_domain, ['order_id','product_id','price_total','create_date']):
             descuento_gasto -= line['price_total']
             if len(logs) < self.MAX_LOG_LINES:
-                logs.append('DESCUENTO GASTO %s %s %s %s' % (
+                logs.append('AJUSTE GASTO %s %s %s %s' % (
                     line['order_id'][1] if line['order_id'] else '',
                     line['product_id'][1] if line['product_id'] else '',
                     line['price_total'],
