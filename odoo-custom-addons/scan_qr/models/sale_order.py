@@ -196,6 +196,24 @@ class SaleOrderQR(models.Model):
             return True
         return any((tag.name or '').upper() == 'CTACTE' for tag in self.tag_ids)
 
+    def _is_reversed_order(self):
+        """Indica si las facturas publicadas del pedido fueron revertidas.
+
+        Si una nota de crédito revierte la factura del pedido, el neto
+        facturado queda en cero (aunque factura y NC no estén conciliadas):
+        el pedido ya no es deuda pendiente.
+        """
+        self.ensure_one()
+        moves = self.invoice_ids.filtered(
+            lambda m: m.state == 'posted'
+            and m.move_type in ('out_invoice', 'out_refund'))
+        if not any(m.move_type == 'out_invoice' for m in moves):
+            return False
+        net = sum(
+            m.amount_total if m.move_type == 'out_invoice' else -m.amount_total
+            for m in moves)
+        return net <= 0.009
+
     def _has_pending_payment(self):
         """Indica si el pedido tiene saldo pendiente de pago.
 
@@ -205,6 +223,8 @@ class SaleOrderQR(models.Model):
         """
         self.ensure_one()
         if self.state not in ('sent', 'sale'):
+            return False
+        if self._is_reversed_order():
             return False
         if (self.amount_due or 0.0) <= 0.009:
             return False
