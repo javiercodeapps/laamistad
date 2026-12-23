@@ -256,14 +256,14 @@ class SaleOrderQR(models.Model):
                 SELECT
                     so.id,
                     so.amount_total,
-                    position('CTACTE' in upper(coalesce(sot.name, ''))) > 0
+                    position('CTACTE' in upper(coalesce(sot.name::text, ''))) > 0
                         AS is_ctacte_type,
                     EXISTS (
                         SELECT 1
                         FROM sale_order_tag_rel sotr
                         JOIN crm_tag ct ON ct.id = sotr.tag_id
                         WHERE sotr.order_id = so.id
-                          AND upper(coalesce(ct.name, '')) = 'CTACTE'
+                          AND upper(coalesce(ct.name::text, '')) = 'CTACTE'
                     ) AS is_ctacte_tag
                 FROM sale_order so
                 LEFT JOIN sale_order_type sot ON sot.id = so.type_id
