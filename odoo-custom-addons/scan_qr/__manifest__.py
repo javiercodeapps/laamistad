@@ -12,6 +12,7 @@
         "views/scan_qr_wizard_views.xml",
         "views/custom_popup_confirmation.xml",
         "views/sale_order_views.xml",
+        "views/res_config_settings_views.xml",
     # Para prueba de reportes:
     'views/sale_order_invoice_report.xml',
     'views/report.xml',

@@ -361,9 +361,15 @@ class SaleOrderQR(models.Model):
             'Total pendiente: %s'
         ) % (partner, len(orders), '\n'.join(lines), total_str)
 
+    def _is_ctacte_pending_popup_enabled(self):
+        return self.env['ir.config_parameter'].sudo().get_param(
+            'scan_qr.ctacte_pending_payment_popup', 'True') == 'True'
+
     @api.onchange('partner_id')
     def _onchange_partner_id_pending_payment_warning(self):
         if not self.partner_id:
+            return
+        if not self._is_ctacte_pending_popup_enabled():
             return
         pending_orders = self._get_pending_payment_orders()
         if pending_orders:
@@ -438,7 +444,8 @@ class SaleOrderQR(models.Model):
         # tiene pedidos pendientes de pago se muestra un popup y el usuario
         # puede continuar con la confirmación.
         if payment_type == 'CTACTE' and not self.env.context.get(
-                'ctacte_pendientes_confirmado'):
+                'ctacte_pendientes_confirmado') and \
+                self._is_ctacte_pending_popup_enabled():
             pending_orders = self._get_pending_payment_orders()
             if pending_orders:
                 popup = self.env['scan_qr.popup.confirmation']
