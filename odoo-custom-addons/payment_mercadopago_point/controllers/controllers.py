@@ -7,6 +7,12 @@ import logging
 _logger = logging.getLogger(__name__)
 
 
+def _is_concurrency_error(exc):
+    """True si ``exc`` es un error de concurrencia de PostgreSQL que Odoo
+    puede reintentar (serialization failure / deadlock)."""
+    return getattr(exc, 'pgcode', None) in ('40001', '40P01')
+
+
 class MercadopagoPointPaymemnt(http.Controller):
     @http.route("/mercadopago_point_payment", auth="public", type="json")
     def ipn(self, **kw):
@@ -98,7 +104,14 @@ class MercadopagoPointPaymemnt(http.Controller):
                 'payment_id': payment_id,
                 'external_reference': reference,
             })
-        except Exception:
+        except Exception as e:
+            if _is_concurrency_error(e):
+                # Otra transacción (el redirect, otra pestaña u otro IPN)
+                # está registrando el mismo pago: se deja subir el error para
+                # que Odoo reintente el request completo con una transacción
+                # nueva (el registro del pago es idempotente). Si se agotan
+                # los reintentos, Mercado Pago recibe un error y reenvía el IPN.
+                raise
             _logger.exception('MP link IPN: error al registrar el pago %s con '
                               'referencia %s', payment_id, reference)
             request.env.cr.rollback()
@@ -126,12 +139,17 @@ class MercadopagoPointPaymemnt(http.Controller):
                          kw.get('payment_id') or kw.get('collection_id'),
                          kw.get('external_reference'),
                          reason.get('message'))
-        except Exception:
+        except Exception as e:
             # El pago puede estar aprobado en Mercado Pago aunque falle el
             # registro: no freno la página, el detalle queda en el log y en el
             # chatter de las órdenes.
             _logger.exception('Error al procesar el pago del link de Mercado Pago')
             request.env.cr.rollback()
+            if _is_concurrency_error(e):
+                # Otro proceso (IPN u otra pestaña) está registrando el mismo
+                # pago: se recarga la página y se reintenta con una
+                # transacción nueva.
+                reason['retry'] = True
         try:
             attempt = int(kw.get('attempt') or 0)
         except (TypeError, ValueError):

@@ -12,6 +12,12 @@ _logger = logging.getLogger(__name__)
 # 
 
 
+def _is_concurrency_error(exc):
+    """True si ``exc`` es un error de concurrencia de PostgreSQL que Odoo
+    puede reintentar (serialization failure / deadlock)."""
+    return getattr(exc, 'pgcode', None) in ('40001', '40P01')
+
+
 def _mp_link_reference_key(value):
     """Normaliza una referencia externa de Mercado Pago para compararla.
 
@@ -1339,11 +1345,22 @@ class SaleOrderQR(models.Model):
         pagadas = self.env['sale.order'].sudo()
         error = False
         try:
+            # La facturación va FUERA del savepoint: al obtener el CAE,
+            # l10n_ar_afipws_fe hace cr.commit() y eso destruye los savepoints
+            # abiertos (el RELEASE posterior falla y deja la transacción
+            # abortada, perdiendo el pago aunque la factura ya quedó emitida).
+            invoices = orders._mp_link_prepare_invoices()
             # El link es un ÚNICO pago: un solo savepoint para todas las órdenes
             with self.env.cr.savepoint():
-                if orders._mp_link_invoice_and_pay():
+                if orders._mp_link_invoice_and_pay(invoices):
                     pagadas = orders
         except Exception as e:
+            if _is_concurrency_error(e):
+                # Otra transacción (IPN, redirect u otra pestaña) modificó las
+                # órdenes: se deja subir el error para que Odoo reintente el
+                # request completo con una transacción nueva. El registro del
+                # pago es idempotente, así que el reintento es seguro.
+                raise
             error = True
             reason['message'] = 'error al facturar/pagar: %s' % (e,)
             reason['retry'] = False
@@ -1596,15 +1613,20 @@ class SaleOrderQR(models.Model):
         a_publicar.action_post()
         return invoices
 
-    def _mp_link_invoice_and_pay(self):
+    def _mp_link_invoice_and_pay(self, invoices=None):
         """Factura las órdenes del link y registra UN ÚNICO pago por el total,
         conciliado con todas las facturas de las órdenes (no un pago por
         factura). El diario de pago lo toma del tipo 'MP Link', ya que el
         pedido queda como CTACTE hasta que el pago se acredita.
 
+        ``invoices`` permite pasar facturas ya preparadas (ver pay_mp_link):
+        la preparación puede hacer commit por AFIP y no debe hacerse dentro
+        de un savepoint.
+
         Devuelve el pago (account.payment.group) creado, o un recordset vacío
         si no quedaba nada por pagar."""
-        invoices = self._mp_link_prepare_invoices()
+        if invoices is None:
+            invoices = self._mp_link_prepare_invoices()
         # Todo el link es un solo pago: facturas, diario, moneda y cliente
         # tienen que poder convivir en el mismo grupo de pagos
         if len(self.company_id) > 1:
