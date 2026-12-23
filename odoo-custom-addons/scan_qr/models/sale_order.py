@@ -238,20 +238,98 @@ class SaleOrderQR(models.Model):
         )
 
     def _get_pending_payment_orders(self):
-        """Pedidos del cliente con saldo pendiente de pago, sin el actual."""
+        """Pedidos del cliente con saldo pendiente de pago, sin el actual.
+
+        Se resuelve con una única consulta SQL agregada: un cliente con años
+        de pedidos confirmados puede tener miles de registros y recorrerlos
+        con ORM (calculando `invoice_ids` por pedido) agotaba la memoria del
+        worker.
+        """
         self.ensure_one()
         if not self.partner_id:
             return self.env['sale.order']
-        domain = [
-            ('partner_id', '=', self.partner_id.id),
-            ('company_id', '=', self.company_id.id or self.env.company.id),
-            ('state', 'in', ('sent', 'sale')),
-        ]
+        company_id = self.company_id.id or self.env.company.id
         current = self._origin
-        if current and isinstance(current.id, int):
-            domain.append(('id', '!=', current.id))
-        orders = self.env['sale.order'].sudo().search(domain)
-        return orders.filtered(lambda order: order._has_pending_payment())
+        current_id = current.id if current and isinstance(current.id, int) else 0
+        self.env.cr.execute("""
+            WITH candidate AS (
+                SELECT
+                    so.id,
+                    so.amount_total,
+                    position('CTACTE' in upper(coalesce(sot.name, ''))) > 0
+                        AS is_ctacte_type,
+                    EXISTS (
+                        SELECT 1
+                        FROM sale_order_tag_rel sotr
+                        JOIN crm_tag ct ON ct.id = sotr.tag_id
+                        WHERE sotr.order_id = so.id
+                          AND upper(coalesce(ct.name, '')) = 'CTACTE'
+                    ) AS is_ctacte_tag
+                FROM sale_order so
+                LEFT JOIN sale_order_type sot ON sot.id = so.type_id
+                WHERE so.partner_id = %s
+                  AND so.company_id = %s
+                  AND so.state IN ('sent', 'sale')
+                  AND so.id != %s
+            ),
+            order_moves AS (
+                SELECT DISTINCT
+                    c.id AS order_id,
+                    am.id AS move_id,
+                    am.move_type,
+                    am.state,
+                    am.amount_total,
+                    am.amount_residual
+                FROM candidate c
+                JOIN sale_order_line sol ON sol.order_id = c.id
+                JOIN sale_order_line_invoice_rel soli
+                    ON soli.order_line_id = sol.id
+                JOIN account_move_line aml ON aml.id = soli.invoice_line_id
+                JOIN account_move am ON am.id = aml.move_id
+                    AND am.move_type IN ('out_invoice', 'out_refund')
+            ),
+            inv AS (
+                SELECT
+                    order_id,
+                    COUNT(*) FILTER (
+                        WHERE move_type = 'out_invoice' AND state = 'posted'
+                    ) AS posted_inv_count,
+                    COALESCE(SUM(CASE
+                        WHEN state = 'posted' AND move_type = 'out_invoice'
+                            THEN amount_total
+                        WHEN state = 'posted' AND move_type = 'out_refund'
+                            THEN -amount_total
+                        ELSE 0.0
+                    END), 0.0) AS posted_net_total,
+                    COALESCE(SUM(CASE
+                        WHEN move_type = 'out_invoice'
+                            THEN amount_total - amount_residual
+                        ELSE -(amount_total - amount_residual)
+                    END), 0.0) AS net_paid,
+                    BOOL_OR(
+                        move_type = 'out_invoice'
+                        AND state != 'cancel'
+                        AND amount_residual > 0.009
+                    ) AS has_pending_invoice
+                FROM order_moves
+                GROUP BY order_id
+            )
+            SELECT c.id
+            FROM candidate c
+            LEFT JOIN inv ON inv.order_id = c.id
+            WHERE c.amount_total - COALESCE(inv.net_paid, 0.0) > 0.009
+              AND NOT (
+                  COALESCE(inv.posted_inv_count, 0) > 0
+                  AND COALESCE(inv.posted_net_total, 0.0) <= 0.009
+              )
+              AND (
+                  c.is_ctacte_type
+                  OR c.is_ctacte_tag
+                  OR COALESCE(inv.has_pending_invoice, FALSE)
+              )
+        """, (self.partner_id.id, company_id, current_id))
+        return self.env['sale.order'].sudo().browse(
+            [row[0] for row in self.env.cr.fetchall()])
 
     def _pending_payment_message(self, orders, html=False):
         """Mensaje de aviso con el detalle de pedidos pendientes de pago."""
