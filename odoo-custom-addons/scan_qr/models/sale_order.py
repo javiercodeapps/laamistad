@@ -1870,9 +1870,15 @@ class SaleOrderQR(models.Model):
             if hasattr(tx, 'mp_payment_order_cancel'):
                 try:
                     tx.sudo().mp_payment_order_cancel()
-                except Exception:
-                    _logger.exception('MP QR: no se pudo cancelar la orden %s en Mercado Pago',
-                                      tx.provider_reference or tx.reference)
+                except Exception as e:
+                    # Cancelación fallida (p.ej. MP ya expiró la orden y
+                    # devuelve in_store_order_delete_error): lo logueamos,
+                    # pero el flujo sigue igual. El IPN tardío no factura
+                    # porque la transacción queda cancelada acá abajo
+                    # (fail closed).
+                    _logger.warning(
+                        'MP QR: no se pudo cancelar la orden %s en Mercado '
+                        'Pago (%s)', tx.provider_reference or tx.reference, e)
             if revert:
                 tx.sudo()._set_canceled(reason or 'QR cancelado desde el pedido de venta')
             else:

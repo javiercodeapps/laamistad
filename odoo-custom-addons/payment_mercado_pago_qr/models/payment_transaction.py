@@ -183,6 +183,11 @@ class PaymentTransaction(models.Model):
             [self.id],
         )
         self.invalidate_recordset(['state'])
+        if self.state == 'cancel':
+            _logger.info(
+                "MP QR %s: la orden %s ya está cancelada; no se vuelve a "
+                "cancelar en Mercado Pago.", self.reference, self.provider_reference)
+            return {}
 
         mercado_pago = MercadoPagoRequest(self.provider_id.mercado_pago_qr_access_token)
         resp = mercado_pago.call_mercado_pago(
